@@ -2649,27 +2649,44 @@ func (c *chainClientV2) BroadcastMsg(ctx context.Context, broadcastMode txtypes.
 	c.syncMux.Lock()
 	defer c.syncMux.Unlock()
 
+	req, res, err := c.broadcastWithNextSequence(ctx, broadcastMode, msgs...)
+	if c.opts.ShouldFixSequenceMismatch && isSequenceMismatch(res, err) {
+		c.resyncSequence(res, err)
+		c.logger.Debugln("retrying broadcastTx with nonce", c.accSeq)
+		req, res, err = c.broadcastWithNextSequence(ctx, broadcastMode, msgs...)
+	}
+	if err != nil {
+		resJSON, _ := json.MarshalIndent(res, "", "\t")
+		c.logger.WithField("size", len(msgs)).WithError(err).Errorln("failed to asynchronously broadcast messagess:", string(resJSON))
+		return nil, nil, err
+	}
+
+	return req, res, nil
+}
+
+// broadcastWithNextSequence signs and broadcasts msgs with the next local account
+// sequence. If the broadcast did not use that sequence up, the local counter is
+// rolled back so the next tx does not skip it. Callers must hold syncMux.
+func (c *chainClientV2) broadcastWithNextSequence(ctx context.Context, broadcastMode txtypes.BroadcastMode, msgs ...sdk.Msg) (*txtypes.BroadcastTxRequest, *txtypes.BroadcastTxResponse, error) {
 	sequence := c.getAccSeq()
 	c.txFactory = c.txFactory.WithSequence(sequence)
 	c.txFactory = c.txFactory.WithAccountNumber(c.accNum)
 	req, res, err := c.broadcastTx(ctx, c.txFactory, broadcastMode, msgs...)
-	if err != nil {
-		if c.opts.ShouldFixSequenceMismatch && strings.Contains(err.Error(), "account sequence mismatch") {
-			c.syncNonce()
-			sequence := c.getAccSeq()
-			c.txFactory = c.txFactory.WithSequence(sequence)
-			c.txFactory = c.txFactory.WithAccountNumber(c.accNum)
-			c.logger.Debugln("retrying broadcastTx with nonce", sequence)
-			req, res, err = c.broadcastTx(ctx, c.txFactory, broadcastMode, msgs...)
-		}
-		if err != nil {
-			resJSON, _ := json.MarshalIndent(res, "", "\t")
-			c.logger.WithField("size", len(msgs)).WithError(err).Errorln("failed to asynchronously broadcast messagess:", string(resJSON))
-			return nil, nil, err
-		}
+	if !sequenceConsumed(req, res, err) {
+		c.accSeq = sequence
 	}
+	return req, res, err
+}
 
-	return req, res, nil
+// resyncSequence sets the local account sequence after a sequence mismatch: to the
+// value the node asked for when its response or error says so, otherwise to the committed
+// value from an account query. Callers must hold syncMux.
+func (c *chainClientV2) resyncSequence(res *txtypes.BroadcastTxResponse, err error) {
+	if seq, ok := expectedSequence(res, err); ok {
+		c.accSeq = seq
+		return
+	}
+	c.syncNonce()
 }
 
 func (c *chainClientV2) UpdateSubaccountNonceFromChain() error {

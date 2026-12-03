@@ -2784,27 +2784,50 @@ func (c *chainClient) BroadcastMsg(broadcastMode txtypes.BroadcastMode, msgs ...
 	c.syncMux.Lock()
 	defer c.syncMux.Unlock()
 
-	sequence := c.getAccSeq()
-	c.txFactory = c.txFactory.WithSequence(sequence)
-	c.txFactory = c.txFactory.WithAccountNumber(c.accNum)
-	req, res, err := c.broadcastTx(c.ctx, c.txFactory, broadcastMode, msgs...)
+	broadcast := func(txf tx.Factory) (*txtypes.BroadcastTxRequest, *txtypes.BroadcastTxResponse, error) {
+		return c.broadcastTx(c.ctx, txf, broadcastMode, msgs...)
+	}
+	req, res, err := c.broadcastWithNextSequence(broadcast)
+	if c.opts.ShouldFixSequenceMismatch && isSequenceMismatch(res, err) {
+		c.resyncSequence(res, err)
+		c.logger.Debugln("retrying broadcastTx with nonce", c.accSeq)
+		req, res, err = c.broadcastWithNextSequence(broadcast)
+	}
 	if err != nil {
-		if c.opts.ShouldFixSequenceMismatch && strings.Contains(err.Error(), "account sequence mismatch") {
-			c.syncNonce()
-			sequence := c.getAccSeq()
-			c.txFactory = c.txFactory.WithSequence(sequence)
-			c.txFactory = c.txFactory.WithAccountNumber(c.accNum)
-			c.logger.Debugln("retrying broadcastTx with nonce", sequence)
-			req, res, err = c.broadcastTx(c.ctx, c.txFactory, broadcastMode, msgs...)
-		}
-		if err != nil {
-			resJSON, _ := json.MarshalIndent(res, "", "\t")
-			c.logger.WithField("size", len(msgs)).WithError(err).Errorln("failed to asynchronously broadcast messagess:", string(resJSON))
-			return nil, nil, err
-		}
+		resJSON, _ := json.MarshalIndent(res, "", "\t")
+		c.logger.WithField("size", len(msgs)).WithError(err).Errorln("failed to asynchronously broadcast messagess:", string(resJSON))
+		return nil, nil, err
 	}
 
 	return req, res, nil
+}
+
+// broadcastWithNextSequence signs and broadcasts with the next local account
+// sequence, using broadcast to build and send the tx. If the broadcast did not use
+// that sequence up, the local counter is rolled back so the next tx does not skip
+// it. Callers must hold syncMux.
+func (c *chainClient) broadcastWithNextSequence(
+	broadcast func(txf tx.Factory) (*txtypes.BroadcastTxRequest, *txtypes.BroadcastTxResponse, error),
+) (*txtypes.BroadcastTxRequest, *txtypes.BroadcastTxResponse, error) {
+	sequence := c.getAccSeq()
+	c.txFactory = c.txFactory.WithSequence(sequence)
+	c.txFactory = c.txFactory.WithAccountNumber(c.accNum)
+	req, res, err := broadcast(c.txFactory)
+	if !sequenceConsumed(req, res, err) {
+		c.accSeq = sequence
+	}
+	return req, res, err
+}
+
+// resyncSequence sets the local account sequence after a sequence mismatch: to the
+// value the node asked for when its response or error says so, otherwise to the committed
+// value from an account query. Callers must hold syncMux.
+func (c *chainClient) resyncSequence(res *txtypes.BroadcastTxResponse, err error) {
+	if seq, ok := expectedSequence(res, err); ok {
+		c.accSeq = seq
+		return
+	}
+	c.syncNonce()
 }
 
 func (c *chainClient) UpdateSubaccountNonceFromChain() error {
@@ -3001,24 +3024,19 @@ func (c *chainClient) BroadcastMsgWithContext(ctx context.Context, broadcastMode
 	c.syncMux.Lock()
 	defer c.syncMux.Unlock()
 
-	sequence := c.getAccSeq()
-	c.txFactory = c.txFactory.WithSequence(sequence)
-	c.txFactory = c.txFactory.WithAccountNumber(c.accNum)
-	req, res, err := c.broadcastTxWithContext(ctx, c.txFactory, broadcastMode, msgs...)
+	broadcast := func(txf tx.Factory) (*txtypes.BroadcastTxRequest, *txtypes.BroadcastTxResponse, error) {
+		return c.broadcastTxWithContext(ctx, txf, broadcastMode, msgs...)
+	}
+	req, res, err := c.broadcastWithNextSequence(broadcast)
+	if c.opts.ShouldFixSequenceMismatch && isSequenceMismatch(res, err) {
+		c.resyncSequence(res, err)
+		c.logger.Debugln("retrying broadcastTx with nonce", c.accSeq)
+		req, res, err = c.broadcastWithNextSequence(broadcast)
+	}
 	if err != nil {
-		if c.opts.ShouldFixSequenceMismatch && strings.Contains(err.Error(), "account sequence mismatch") {
-			c.syncNonce()
-			sequence := c.getAccSeq()
-			c.txFactory = c.txFactory.WithSequence(sequence)
-			c.txFactory = c.txFactory.WithAccountNumber(c.accNum)
-			c.logger.Debugln("retrying broadcastTx with nonce", sequence)
-			req, res, err = c.broadcastTxWithContext(ctx, c.txFactory, broadcastMode, msgs...)
-		}
-		if err != nil {
-			resJSON, _ := json.MarshalIndent(res, "", "\t")
-			c.logger.WithField("size", len(msgs)).WithError(err).Errorln("failed to asynchronously broadcast messagess:", string(resJSON))
-			return nil, nil, err
-		}
+		resJSON, _ := json.MarshalIndent(res, "", "\t")
+		c.logger.WithField("size", len(msgs)).WithError(err).Errorln("failed to asynchronously broadcast messagess:", string(resJSON))
+		return nil, nil, err
 	}
 
 	return req, res, nil
