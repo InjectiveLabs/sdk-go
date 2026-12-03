@@ -2,17 +2,48 @@ syntax = "proto3";
 package injective.exchange.v2;
 
 import "gogoproto/gogo.proto";
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
 import "google/api/annotations.proto";
 import "injective/exchange/v2/exchange.proto";
 import "injective/exchange/v2/orderbook.proto";
 import "injective/exchange/v2/market.proto";
 import "injective/exchange/v2/genesis.proto";
+import "injective/exchange/v2/quote.proto";
 import "injective/oracle/v1beta1/oracle.proto";
 
 option go_package = "github.com/InjectiveLabs/injective-core/injective-chain/modules/exchange/types/v2";
 
 // Query defines the gRPC querier service.
 service Query {
+
+  rpc QuoteBook(QueryQuoteBookRequest) returns (QueryQuoteBookResponse) {
+    option (google.api.http).get =
+        "/injective/exchange/v2/quotes/book/{market_id}";
+  }
+
+  rpc QuotesBySubaccount(QueryQuotesBySubaccountRequest)
+      returns (QueryQuotesBySubaccountResponse) {
+    option (google.api.http).get =
+        "/injective/exchange/v2/quotes/subaccount/{subaccount_id}";
+  }
+
+  // Phase 2 RFQ request queries currently return Unimplemented.
+  rpc QuoteRequest(QueryQuoteRequestRequest)
+      returns (QueryQuoteRequestResponse) {
+    option (google.api.http).get =
+        "/injective/exchange/v2/quotes/requests/{request_id}";
+  }
+
+  rpc OpenQuoteRequestsByTaker(QueryOpenQuoteRequestsByTakerRequest)
+      returns (QueryOpenQuoteRequestsByTakerResponse) {
+    option (google.api.http).get =
+        "/injective/exchange/v2/quotes/taker/{taker}/requests";
+  }
+
+  rpc QuoteParams(QueryQuoteParamsRequest) returns (QueryQuoteParamsResponse) {
+    option (google.api.http).get = "/injective/exchange/v2/quotes/params";
+  }
 
   rpc L3DerivativeOrderBook(QueryFullDerivativeOrderbookRequest)
       returns (QueryFullDerivativeOrderbookResponse) {
@@ -1973,4 +2004,59 @@ message QueryOutflowGuardStateResponse {
   // the guard is enabled and either the manual block is set, the guard
   // failed, or the headroom is not positive.
   bool blocking = 4;
+}
+
+message QueryQuoteBookRequest {
+  string market_id = 1;
+  // Maximum results per side, from 1 to 100. Zero uses the default of 20.
+  // Each side scans at most 1000 rows, so the result can be shorter.
+  uint64 depth = 2;
+}
+
+message QueryQuoteBookResponse {
+  repeated RestingQuote buys = 1;
+  repeated RestingQuote sells = 2;
+  // The buy-side scan reached its row limit before collecting the requested depth.
+  bool buys_truncated = 3;
+  // The sell-side scan reached its row limit before collecting the requested depth.
+  bool sells_truncated = 4;
+}
+
+message QueryQuotesBySubaccountRequest {
+  string subaccount_id = 1;
+  // Empty selects all markets.
+  string market_id = 2;
+  // Forward key pagination only, with at most 100 results per page.
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+message QueryQuotesBySubaccountResponse {
+  repeated MarketQuote quotes = 1;
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+message QueryQuoteRequestRequest {
+  // Hex-encoded 32-byte request ID, matching public order hash conventions.
+  string request_id = 1;
+}
+
+message QueryQuoteRequestResponse {
+  QuoteRequest request = 1;
+  repeated QuoteResponse responses = 2;
+}
+
+message QueryOpenQuoteRequestsByTakerRequest {
+  string taker = 1 [ (cosmos_proto.scalar) = "cosmos.AddressString" ];
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+message QueryOpenQuoteRequestsByTakerResponse {
+  repeated QuoteRequest requests = 1;
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+message QueryQuoteParamsRequest {}
+
+message QueryQuoteParamsResponse {
+  QuoteParams params = 1 [ (gogoproto.nullable) = false ];
 }

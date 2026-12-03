@@ -10,12 +10,16 @@ import (
 
 func (t OrderType) IsBuy() bool {
 	switch t {
-	case OrderType_BUY, OrderType_STOP_BUY, OrderType_TAKE_BUY, OrderType_BUY_PO, OrderType_BUY_ATOMIC:
+	case OrderType_BUY, OrderType_STOP_BUY, OrderType_TAKE_BUY, OrderType_BUY_PO, OrderType_BUY_ATOMIC, OrderType_BUY_QUOTE:
 		return true
-	case OrderType_SELL, OrderType_STOP_SELL, OrderType_TAKE_SELL, OrderType_SELL_PO, OrderType_SELL_ATOMIC:
+	case OrderType_SELL, OrderType_STOP_SELL, OrderType_TAKE_SELL, OrderType_SELL_PO, OrderType_SELL_ATOMIC, OrderType_SELL_QUOTE:
 		return false
 	}
 	return false
+}
+
+func (t OrderType) IsQuote() bool {
+	return t == OrderType_BUY_QUOTE || t == OrderType_SELL_QUOTE
 }
 
 func (t OrderType) IsPostOnly() bool {

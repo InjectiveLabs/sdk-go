@@ -426,6 +426,34 @@ func (p *Position) GetPayoutFromPnl(closingPrice, closingQuantity math.LegacyDec
 	return pnlNotional
 }
 
+// ApplySelfFundedClose reduces a funding-adjusted position without an order
+// hold or a fee. It returns the released position margin plus realized PnL.
+// A negative or unrepresentable payout leaves the position unchanged.
+func (p *Position) ApplySelfFundedClose(price, quantity math.LegacyDec) (math.LegacyDec, error) {
+	if p == nil || !types.SafeIsPositiveDec(p.Quantity) || !types.SafeIsPositiveDec(quantity) || quantity.GT(p.Quantity) {
+		return math.LegacyDec{}, types.ErrInvalidQuantity
+	}
+	if !types.SafeIsPositiveDec(price) || p.EntryPrice.IsNil() || p.EntryPrice.IsNegative() || p.Margin.IsNil() {
+		return math.LegacyDec{}, types.ErrInvalidState.Wrap("invalid position price or margin for self-funded close")
+	}
+	priceDelta := new(big.Int).Sub(price.BigInt(), p.EntryPrice.BigInt())
+	if p.IsShort() {
+		priceDelta.Neg(priceDelta)
+	}
+	pnl := roundLegacyDecQuotientToEven(new(big.Int).Mul(quantity.BigInt(), priceDelta), math.LegacyOneDec().BigInt())
+	releasedMargin, remainingMargin := splitPositionMargin(p.Margin, p.Quantity, quantity)
+	payout := math.LegacyNewDecFromBigIntWithPrec(pnl.Add(pnl, releasedMargin.BigInt()), math.LegacyPrecision)
+	if payout.IsNegative() {
+		return math.LegacyDec{}, types.ErrPriceSurpassesBankruptcyPrice
+	}
+	if !payout.IsInValidRange() {
+		return math.LegacyDec{}, types.ErrInvalidState.Wrap("self-funded close payout exceeds the decimal range")
+	}
+	p.Quantity = p.Quantity.Sub(quantity)
+	p.Margin = remainingMargin
+	return payout, nil
+}
+
 func splitPositionMargin(totalMargin, totalQuantity, closingQuantity math.LegacyDec) (
 	closingMargin, remainingMargin math.LegacyDec,
 ) {

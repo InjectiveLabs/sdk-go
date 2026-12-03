@@ -96,6 +96,9 @@ func (gs GenesisState) Validate() error {
 	if err := gs.ValidateMarketBalances(); err != nil {
 		return err
 	}
+	if err := gs.ValidateRFQGenesis(); err != nil {
+		return err
+	}
 	if err := gs.Params.Validate(); err != nil {
 		return err
 	}
@@ -134,6 +137,24 @@ func (gs GenesisState) Validate() error {
 		return err
 	}
 	return gs.validateCrossMarginGenesisState(membership)
+}
+
+func (gs GenesisState) rfqGenesisArrivalSequences() (map[common.Hash]uint64, error) {
+	sequences := make(map[common.Hash]uint64, len(gs.RfqQuoteArrivalSequences))
+	for i, record := range gs.RfqQuoteArrivalSequences {
+		if !types.IsHexHash(record.GetMarketId()) {
+			return nil, fmt.Errorf("invalid RFQ quote arrival sequence market at index %d: %q", i, record.GetMarketId())
+		}
+		if record.Sequence == 0 {
+			return nil, fmt.Errorf("zero RFQ quote arrival sequence for market %s", record.MarketId)
+		}
+		marketID := common.HexToHash(record.MarketId)
+		if _, exists := sequences[marketID]; exists {
+			return nil, fmt.Errorf("duplicate RFQ quote arrival sequence for market %s", marketID.Hex())
+		}
+		sequences[marketID] = record.Sequence
+	}
+	return sequences, nil
 }
 
 type genesisMarketRiskModeKey struct {
@@ -276,8 +297,9 @@ func (m GenesisCrossMarginMembership) CrossMarginSubaccountIDs() []common.Hash {
 }
 
 // ValidateCrossMarginGenesisState validates cross-margin balances, persistent
-// order identity, isolated and spot holds, the all-carrier terminal G/U/C/B bounds, and
-// pool-specific position state using the supplied effective genesis membership.
+// order types and identity, isolated and spot holds, the all-carrier terminal
+// G/U/C/B bounds, and pool-specific position state using the supplied effective
+// genesis membership.
 // InitGenesis uses this before persisting state so direct imports receive the
 // same cross-margin validation as GenesisState.Validate.
 func ValidateCrossMarginGenesisState(gs GenesisState, membership GenesisCrossMarginMembership) error {
@@ -617,6 +639,9 @@ func (gs GenesisState) validateCrossMarginGenesisState(membership GenesisCrossMa
 				order.Margin.IsNil() || !order.Margin.IsInValidRange() {
 				return fmt.Errorf("%s: incomplete order", field)
 			}
+			if order.OrderType.IsQuote() {
+				return fmt.Errorf("%s: regular orderbook rejects native RFQ quote order type %s", field, order.OrderType)
+			}
 			if err := addDerivativeOrder(field, marketID, order.OrderHash, order.SubaccountID(), order.Cid(), order.IsBuy(), orderbook.IsBuySide, order.IsVanilla(), order.Fillable); err != nil {
 				return err
 			}
@@ -704,6 +729,9 @@ func (gs GenesisState) validateCrossMarginGenesisState(membership GenesisCrossMa
 				return fmt.Errorf("spot_orderbook[%d].orders[%d]: missing order", i, j)
 			}
 			field := fmt.Sprintf("spot_orderbook[%d].orders[%d]", i, j)
+			if order.OrderType.IsQuote() {
+				return fmt.Errorf("%s: regular orderbook rejects native RFQ quote order type %s", field, order.OrderType)
+			}
 			if order.IsBuy() != orderbook.IsBuySide {
 				return fmt.Errorf("%s: outer side does not match order body", field)
 			}

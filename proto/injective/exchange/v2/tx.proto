@@ -6,10 +6,12 @@ import "cosmos/distribution/v1beta1/distribution.proto";
 import "cosmos/msg/v1/msg.proto";
 import "cosmos_proto/cosmos.proto";
 import "gogoproto/gogo.proto";
+import "injective/exchange/v2/events.proto";
 import "injective/exchange/v2/exchange.proto";
 import "injective/exchange/v2/order.proto";
 import "injective/exchange/v2/market.proto";
 import "injective/exchange/v2/proposal.proto";
+import "injective/exchange/v2/quote.proto";
 import "injective/oracle/v1beta1/oracle.proto";
 import "amino/amino.proto";
 
@@ -18,6 +20,15 @@ option go_package = "github.com/InjectiveLabs/injective-core/injective-chain/mod
 // Msg defines the exchange Msg service.
 service Msg {
   option (cosmos.msg.v1.service) = true;
+
+  // Native RFQ draft endpoints currently reject all messages as unsupported.
+  rpc UpdateQuotes(MsgUpdateQuotes) returns (MsgUpdateQuotesResponse);
+  rpc TakeQuotes(MsgTakeQuotes) returns (MsgTakeQuotesResponse);
+  rpc SettleQuotes(MsgSettleQuotes) returns (MsgSettleQuotesResponse);
+  rpc RequestQuotes(MsgRequestQuotes) returns (MsgRequestQuotesResponse);
+  rpc RespondQuote(MsgRespondQuote) returns (MsgRespondQuoteResponse);
+  rpc UpdateQuoteParams(MsgUpdateQuoteParams)
+      returns (MsgUpdateQuoteParamsResponse);
 
   // Deposit defines a method for transferring coins from the sender's bank
   // balance into the subaccount's exchange deposits
@@ -1811,3 +1822,180 @@ message MsgLiquidateCrossMarginPool {
 // MsgLiquidateCrossMarginPoolResponse defines the
 // Msg/LiquidateCrossMarginPool response type.
 message MsgLiquidateCrossMarginPoolResponse {}
+
+// MsgUpdateQuotes is the draft maker quote-management payload. The grouped
+// operations define a proposed wire shape; processing order, validation and
+// failure semantics must be implemented before this endpoint is enabled.
+message MsgUpdateQuotes {
+  option (amino.name) = "exchange/v2/MsgUpdateQuotes";
+  option (cosmos.msg.v1.signer) = "sender";
+
+  string sender = 1 [ (cosmos_proto.scalar) = "cosmos.AddressString" ];
+  repeated QuoteCancelAll cancel_all = 2;
+  repeated QuoteCancel cancel = 3;
+  repeated QuoteOrder create = 4;
+  repeated QuoteReplace replace = 5;
+}
+
+message MsgUpdateQuotesResponse {
+  repeated string created_quote_hashes = 1;
+  repeated string replacement_quote_hashes = 2;
+}
+
+// MsgTakeQuotes takes liquidity immediately from eligible resting quotes.
+message MsgTakeQuotes {
+  option (amino.name) = "exchange/v2/MsgTakeQuotes";
+  option (cosmos.msg.v1.signer) = "sender";
+
+  string sender = 1 [ (cosmos_proto.scalar) = "cosmos.AddressString" ];
+  // Taker order: only BUY or SELL; financial values use human-readable v2
+  // units. order_info.price is the sole worst acceptable price. order_info.cid
+  // is the sole client label.
+  DerivativeOrder order = 2 [ (gogoproto.nullable) = false ];
+  string min_fill_quantity = 3 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // Maximum RFQ taker fee rate. Zero or omitted leaves the rate uncapped.
+  string max_fee_rate = 4 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // Maximum taker opening margin plus fees in margin units. Zero or omitted
+  // leaves funds uncapped.
+  string max_total_taker_funds = 5 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+}
+
+message MsgTakeQuotesResponse {}
+
+// MsgRequestQuotes proposes an on-chain request. Canonical request hashing,
+// nonce handling, holds and settlement are not provided by the API skeleton.
+message MsgRequestQuotes {
+  option (amino.name) = "exchange/v2/MsgRequestQuotes";
+  option (cosmos.msg.v1.signer) = "sender";
+
+  string sender = 1 [ (cosmos_proto.scalar) = "cosmos.AddressString" ];
+  // Taker order: only BUY or SELL; financial values use human-readable v2
+  // units. order_info.price is the sole worst acceptable price. order_info.cid
+  // is the sole client label.
+  DerivativeOrder order = 2 [ (gogoproto.nullable) = false ];
+  uint64 client_nonce = 3;
+  string min_fill_quantity = 4 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  uint32 min_responses = 5;
+  uint64 max_wait_blocks = 6;
+  QuoteTimeoutAction on_timeout = 7;
+  bool include_resting = 8;
+}
+
+message MsgRequestQuotesResponse {}
+
+// MsgRespondQuote proposes a firm response bound to one request. Transaction
+// timeout-height checks and margin holds remain implementation work.
+message MsgRespondQuote {
+  option (amino.name) = "exchange/v2/MsgRespondQuote";
+  option (cosmos.msg.v1.signer) = "sender";
+
+  string sender = 1 [ (cosmos_proto.scalar) = "cosmos.AddressString" ];
+  // Hex-encoded 32-byte request ID, matching public order hash conventions.
+  string request_id = 2;
+  // Maker order terms; quantity and margin are independent of the taker's.
+  DerivativeOrder order = 3 [ (gogoproto.nullable) = false ];
+}
+
+message MsgRespondQuoteResponse {}
+
+// MsgUpdateQuoteParams replaces the full Native RFQ configuration. It
+// invalidates all quotes owned by makers omitted from the new allowlist.
+message MsgUpdateQuoteParams {
+  option (amino.name) = "exchange/v2/MsgUpdateQuoteParams";
+  option (cosmos.msg.v1.signer) = "sender";
+
+  string sender = 1 [ (cosmos_proto.scalar) = "cosmos.AddressString" ];
+  QuoteParams quote_params = 2 [ (gogoproto.nullable) = false ];
+}
+
+message MsgUpdateQuoteParamsResponse {}
+
+// MsgSettleQuotes settles off-book quotes on behalf of an authorized caller.
+message MsgSettleQuotes {
+  option (amino.name) = "exchange/v2/MsgSettleQuotes";
+  option (cosmos.msg.v1.signer) = "sender";
+
+  string sender = 1 [ (cosmos_proto.scalar) = "cosmos.AddressString" ];
+  // Taker order with a full subaccount ID and values in native v2 units.
+  DerivativeOrder order = 2 [ (gogoproto.nullable) = false ];
+  // The settlement fails unless this total quantity fills.
+  string min_fill_quantity = 3 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // Maximum taker fee rate. Zero leaves the rate uncapped.
+  string max_fee_rate = 4 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // Maximum opening margin plus fees for the taker. Zero leaves funds uncapped.
+  string max_total_taker_funds = 5 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // Maker quotes in the order they will be inspected.
+  repeated SettleQuote quotes = 6 [ (gogoproto.nullable) = false ];
+  // The caller's 32-byte request ID for event correlation.
+  bytes request_id = 7;
+}
+
+// SettleQuote contains resolved maker terms in native v2 units.
+message SettleQuote {
+  string subaccount_id = 1;
+  string price = 2 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  string quantity = 3 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  string margin = 4 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  string min_fill_quantity = 5 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgSettleQuotesResponse reports the quantities and funds in native v2 units.
+message MsgSettleQuotesResponse {
+  string filled_quantity = 1 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // Opening margin plus fees debited to the taker.
+  string taker_funds = 2 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // One result per inspected quote, in input order.
+  repeated SettleQuoteResult results = 3 [ (gogoproto.nullable) = false ];
+}
+
+message SettleQuoteResult {
+  string filled_quantity = 1 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  string taker_margin = 2 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // Unspecified when the quote produced a fill.
+  QuoteTakeCandidateReason skip_reason = 3;
+}

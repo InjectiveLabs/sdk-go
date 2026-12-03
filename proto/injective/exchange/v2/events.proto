@@ -541,3 +541,175 @@ message EventOutflowGuardBlockedSet {
   // whether the manual block is now set
   bool blocked = 2;
 }
+
+// QuoteUpdateAction identifies the lifecycle change reported for a resting quote.
+enum QuoteUpdateAction {
+  // The lifecycle action is unspecified.
+  QUOTE_UPDATE_ACTION_UNSPECIFIED = 0;
+  // The quote was stored and may be pending activation.
+  QUOTE_UPDATE_ACTION_CREATED = 1;
+  QUOTE_UPDATE_ACTION_REPLACEMENT_SCHEDULED = 2;
+  QUOTE_UPDATE_ACTION_REPLACED = 3;
+  QUOTE_UPDATE_ACTION_CANCELLED = 4;
+  QUOTE_UPDATE_ACTION_EXPIRED = 5;
+  QUOTE_UPDATE_ACTION_INVALIDATED = 6;
+  QUOTE_UPDATE_ACTION_TRIMMED = 7;
+}
+
+// QuoteUpdateReason describes why a quote was removed or trimmed.
+enum QuoteUpdateReason {
+  QUOTE_UPDATE_REASON_UNSPECIFIED = 0;
+  QUOTE_UPDATE_REASON_EXPIRATION = 1;
+  QUOTE_UPDATE_REASON_STALE_EPOCH = 2;
+  QUOTE_UPDATE_REASON_MAKER_NOT_ALLOWLISTED = 3;
+  QUOTE_UPDATE_REASON_MAKER_CAPACITY = 4;
+  QUOTE_UPDATE_REASON_QUOTE_SIZE = 5;
+  QUOTE_UPDATE_REASON_SOURCE_CANCELLED = 6;
+  QUOTE_UPDATE_REASON_SOURCE_EXPIRED = 7;
+  QUOTE_UPDATE_REASON_SOURCE_FILLED = 8;
+  QUOTE_UPDATE_REASON_SOURCE_REPLACED = 9;
+  QUOTE_UPDATE_REASON_ACTIVATION_FAILED = 10;
+  QUOTE_UPDATE_REASON_SCOPE_INVALIDATED = 11;
+  QUOTE_UPDATE_REASON_MAKER_FEE_CAP = 12;
+}
+
+// EventQuoteUpdated reports a resting RFQ quote lifecycle change.
+message EventQuoteUpdated {
+  string market_id = 1;
+  string subaccount_id = 2;
+  // The quote hash as a 0x-prefixed hex string accepted by QuoteCancel.
+  string quote_hash = 3;
+  QuoteUpdateAction action = 4;
+  QuoteUpdateReason reason = 5;
+  // For a replacement, the 0x-prefixed hash of the source quote.
+  string replaces_quote_hash = 6;
+  uint64 active_from_height = 7;
+  OrderType order_type = 8;
+  // In native v2 derivative order units.
+  string price = 9 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // Fillable quantity in native v2 units at the time of the action. Removal
+  // actions report the quantity of the removed quote.
+  string remaining_quantity = 10 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// EventQuoteFill reports a committed RFQ fill.
+// Decimal values use the same market units as v2 derivative orders.
+message EventQuoteFill {
+  string market_id = 1;
+  string quote_hash = 2;
+  string maker_subaccount_id = 3;
+  string taker_subaccount_id = 4;
+  string price = 5 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  string quantity = 6 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  string maker_opening_margin = 7 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  string taker_opening_margin = 8 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // Maker and taker fees apply their respective RFQ fee rates to the fill
+  // notional at the quote price.
+  string maker_fee = 9 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  string taker_fee = 10 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+}
+
+enum QuoteTakeZeroFillReason {
+  QUOTE_TAKE_ZERO_FILL_REASON_UNSPECIFIED = 0;
+  // No candidate in the visited book prefix produced a fill.
+  QUOTE_TAKE_ZERO_FILL_REASON_NO_MATCH = 1;
+  QUOTE_TAKE_ZERO_FILL_REASON_MINIMUM_NOT_MET = 2;
+}
+
+enum QuoteTakeCandidateReason {
+  QUOTE_TAKE_CANDIDATE_REASON_UNSPECIFIED = 0;
+  QUOTE_TAKE_CANDIDATE_REASON_EXPIRED = 1;
+  QUOTE_TAKE_CANDIDATE_REASON_STALE_EPOCH = 2;
+  QUOTE_TAKE_CANDIDATE_REASON_MAKER_NOT_ALLOWLISTED = 3;
+  QUOTE_TAKE_CANDIDATE_REASON_NOT_YET_ACTIVE = 4;
+  QUOTE_TAKE_CANDIDATE_REASON_WORST_PRICE = 5;
+  QUOTE_TAKE_CANDIDATE_REASON_MARK_BAND = 6;
+  QUOTE_TAKE_CANDIDATE_REASON_SELF_TRADE = 7;
+  QUOTE_TAKE_CANDIDATE_REASON_MAKER_CAPACITY = 8;
+  QUOTE_TAKE_CANDIDATE_REASON_QUOTE_SIZE = 9;
+  QUOTE_TAKE_CANDIDATE_REASON_FILL_SIZE = 10;
+  QUOTE_TAKE_CANDIDATE_REASON_SCOPE_INVALIDATED = 11;
+  QUOTE_TAKE_CANDIDATE_REASON_MAKER_POSITION = 12;
+  QUOTE_TAKE_CANDIDATE_REASON_MAKER_RESTRICTED = 13;
+  QUOTE_TAKE_CANDIDATE_REASON_MARKET_GATE = 14;
+  QUOTE_TAKE_CANDIDATE_REASON_MAKER_FEE_CAP = 15;
+}
+
+// QuoteTakeCandidateStats counts candidate skips and committed cleanup by reason.
+// A quote can contribute to both a skip and cleanup count.
+message QuoteTakeCandidateStats {
+  QuoteTakeCandidateReason reason = 1;
+  uint32 skipped = 2;
+  uint32 cleared = 3;
+  uint32 trimmed = 4;
+}
+
+// EventQuoteTake reports the outcome of one successful direct take message.
+message EventQuoteTake {
+  string market_id = 1;
+  string taker_subaccount_id = 2;
+  // Filled quantity in the market units used by v2 derivative orders.
+  string filled_quantity = 3 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  QuoteTakeZeroFillReason zero_fill_reason = 4;
+  uint32 raw_book_visits = 5;
+  // One entry per reason observed, in enum order.
+  repeated QuoteTakeCandidateStats candidate_stats = 6 [ (gogoproto.nullable) = false ];
+}
+
+// QuoteUpdateOperation identifies which operation list supplied a skipped update.
+enum QuoteUpdateOperation {
+  QUOTE_UPDATE_OPERATION_UNSPECIFIED = 0;
+  QUOTE_UPDATE_OPERATION_CREATE = 1;
+  QUOTE_UPDATE_OPERATION_REPLACE = 2;
+}
+
+// EventQuoteUpdateSkipped reports a state-dependent rejection of a quote update operation.
+message EventQuoteUpdateSkipped {
+  string market_id = 1;
+  string subaccount_id = 2;
+  QuoteUpdateOperation operation = 3;
+  // Zero-based index in the create or replace list.
+  uint32 index = 4;
+  string source_quote_hash = 5;
+  string codespace = 6;
+  uint32 code = 7;
+}
+
+// EventQuoteSettlement reports the outcome of a successful off-book settlement.
+message EventQuoteSettlement {
+  bytes request_id = 1;
+  string sender = 2;
+  string market_id = 3;
+  string taker_subaccount_id = 4;
+  string filled_quantity = 5 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+}

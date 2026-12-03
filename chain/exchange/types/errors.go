@@ -140,6 +140,11 @@ var (
 	ErrTooManyFundingV2Markets                  = errors.Register(ModuleName, 131, "too many markets use funding v2")
 	ErrInvalidSyntheticTradeFeeRate             = errors.Register(ModuleName, 132, "invalid synthetic trade fee rate")
 	ErrSwapMaxInputExceeded                     = errors.Register(ModuleName, 133, "swap input above maximum")
+	ErrRFQQuoteLimitReached                     = errors.Register(ModuleName, 134, "RFQ quote limit reached")
+	ErrRFQMinimumFillNotMet                     = errors.Register(ModuleName, 135, "RFQ minimum fill was not met")
+	ErrRFQTakerFeeRateExceeded                  = errors.Register(ModuleName, 136, "RFQ taker fee rate exceeds the maximum")
+	ErrRFQTakerFundsExceeded                    = errors.Register(ModuleName, 137, "RFQ taker funds exceed the maximum")
+	ErrRFQSettleCallerUnauthorized              = errors.Register(ModuleName, 138, "caller is not authorized to settle RFQ quotes")
 )
 
 // ErrCrossMarginBoundExceeded is the common cause of every hard G/U/C/B census
