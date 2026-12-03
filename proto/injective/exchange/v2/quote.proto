@@ -1,0 +1,223 @@
+syntax = "proto3";
+package injective.exchange.v2;
+
+import "amino/amino.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/protobuf/wrappers.proto";
+import "injective/exchange/v2/order.proto";
+
+option go_package = "github.com/InjectiveLabs/injective-core/injective-chain/modules/exchange/types/v2";
+
+// Native RFQ supports resting quotes and immediate takes against them.
+// The request and response flow is not yet implemented.
+// Prices, quantities and margins use the human-readable v2 representation.
+
+// QuoteTimeoutAction selects the request's behavior at its deadline.
+enum QuoteTimeoutAction {
+  // QUOTE_TIMEOUT_ACTION_UNSPECIFIED leaves the timeout behavior unset.
+  QUOTE_TIMEOUT_ACTION_UNSPECIFIED = 0;
+  // QUOTE_TIMEOUT_ACTION_SETTLE_BEST attempts settlement from eligible quotes.
+  QUOTE_TIMEOUT_ACTION_SETTLE_BEST = 1;
+  // QUOTE_TIMEOUT_ACTION_CANCEL closes the request without settlement.
+  QUOTE_TIMEOUT_ACTION_CANCEL = 2;
+}
+
+// RestingQuote carries resting quote metadata separately from the FBA
+// orderbook.
+message RestingQuote {
+  DerivativeLimitOrder order = 1 [ (gogoproto.nullable) = false ];
+  uint64 active_from_height = 2;
+  string max_mark_deviation = 3 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  uint64 quote_epoch = 4;
+  // Optional 32-byte hash of the quote superseded on activation.
+  bytes replaces = 5;
+  // Maximum RFQ maker fee rate. Zero or omitted leaves the rate uncapped.
+  string max_fee_rate = 6 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MarketQuote includes the market key omitted from DerivativeLimitOrder.
+message MarketQuote {
+  string market_id = 1;
+  RestingQuote quote = 2 [ (gogoproto.nullable) = false ];
+}
+
+// QuoteOrder excludes metadata that must be computed by the chain.
+message QuoteOrder {
+  DerivativeOrder order = 1 [ (gogoproto.nullable) = false ];
+  string max_mark_deviation = 2 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // Maximum RFQ maker fee rate. Zero or omitted leaves the rate uncapped.
+  string max_fee_rate = 3 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// QuoteCancelAll identifies the subaccount and market to cancel.
+message QuoteCancelAll {
+  string subaccount_id = 1;
+  string market_id = 2;
+}
+
+// QuoteCancel identifies one quote within its subaccount and market.
+message QuoteCancel {
+  string subaccount_id = 1;
+  string market_id = 2;
+  // Hex-encoded 32-byte quote hash, matching public order cancellation APIs.
+  string quote_hash = 3;
+}
+
+// QuoteReplace identifies an existing quote and its proposed term changes.
+// Omitted fields retain their current values. Explicit zero or empty
+// values remain distinct from omission and are subject to future validation.
+message QuoteReplace {
+  // Identifies the existing quote; the other fields are desired new values.
+  QuoteCancel quote = 1 [ (gogoproto.nullable) = false ];
+
+  google.protobuf.StringValue market_id = 2 [ (gogoproto.wktpointer) = true ];
+  google.protobuf.StringValue subaccount_id = 3
+      [ (gogoproto.wktpointer) = true ];
+  google.protobuf.StringValue fee_recipient = 4
+      [ (gogoproto.wktpointer) = true ];
+  string price = 5 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = true
+  ];
+  string quantity = 6 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = true
+  ];
+  google.protobuf.StringValue cid = 7 [ (gogoproto.wktpointer) = true ];
+  // The oneof preserves presence even for the zero enum value. Keep that value
+  // in legacy Amino JSON so it matches the SDK's descriptor-based encoder.
+  oneof order_type_update {
+    OrderType order_type = 8 [
+      (amino.oneof_name) = "exchange/v2/QuoteReplaceOrderType",
+      (gogoproto.jsontag) = "order_type"
+    ];
+  }
+  string margin = 9 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = true
+  ];
+  google.protobuf.Int64Value expiration_block = 10
+      [ (gogoproto.wktpointer) = true ];
+  string max_mark_deviation = 11 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = true
+  ];
+  // Maximum RFQ maker fee rate. Omitted retains the original cap. Explicit
+  // zero removes it.
+  string max_fee_rate = 12 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = true
+  ];
+}
+
+// QuoteRequest describes the proposed public request record. This skeleton
+// neither computes request IDs nor creates holds or persistent request state.
+message QuoteRequest {
+  // 32-byte request ID; its canonical hashing format remains to be implemented.
+  bytes request_id = 1;
+  string sender = 2 [ (cosmos_proto.scalar) = "cosmos.AddressString" ];
+  // Taker order: only BUY or SELL; financial values use human-readable v2
+  // units. order_info.price is the sole worst acceptable price. order_info.cid
+  // is the sole client label.
+  DerivativeOrder order = 3 [ (gogoproto.nullable) = false ];
+  // The draft API uses an unsigned per-subaccount client nonce.
+  uint64 client_nonce = 4;
+  string min_fill_quantity = 5 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  uint32 min_responses = 6;
+  uint64 max_wait_blocks = 7;
+  QuoteTimeoutAction on_timeout = 8;
+  bool include_resting = 9;
+  uint64 creation_height = 10;
+  uint64 deadline_height = 11;
+  // Nil means no resting quote was eligible when the request was admitted.
+  string resting_cap = 12 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = true
+  ];
+  string taker_fee_rate = 13 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// QuoteResponse describes a maker's request-bound response record.
+message QuoteResponse {
+  bytes request_id = 1;
+  string sender = 2 [ (cosmos_proto.scalar) = "cosmos.AddressString" ];
+  // Maker order terms; quantity and margin are independent of the taker's.
+  DerivativeOrder order = 3 [ (gogoproto.nullable) = false ];
+  uint64 creation_height = 4;
+  uint64 sequence = 5;
+  // Snapshotted when this response is created.
+  string maker_fee_rate = 6 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// QuoteParams holds Native RFQ settings separately from exchange Params.
+// Native RFQ is disabled by default.
+message QuoteParams {
+  bool enabled = 1;
+  repeated string maker_allowlist = 2
+      [ (cosmos_proto.scalar) = "cosmos.AddressString" ];
+  uint64 max_quote_lifetime_blocks = 3;
+  uint64 activation_delay_blocks = 4;
+  string max_mark_deviation_cap = 5 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // Maximum mark observation age in seconds (draft API unit).
+  uint64 max_mark_age = 6;
+  uint32 max_open_quotes_per_subaccount_market = 7;
+  uint32 max_quotes_per_maker = 8;
+  uint32 max_quote_prunes_per_block = 9;
+  uint64 max_wait_blocks_cap = 10;
+  uint32 max_responses_per_request = 11;
+  uint32 max_candidates_per_settlement = 12;
+  uint32 max_requests_per_deadline = 13;
+  uint32 max_open_requests_per_subaccount_market = 14;
+  uint32 max_open_responses_per_subaccount_market = 15;
+  // Fraction of block gas, represented as a decimal rather than gas units.
+  string rfq_lane_gas_share = 16 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  string taker_fee_rate = 17 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  string maker_fee_rate = 18 [
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // Wallet that receives the separate RFQ fees.
+  string rfq_fee_recipient = 19
+      [ (cosmos_proto.scalar) = "cosmos.AddressString" ];
+  // Enables settlement of quotes supplied by an allowlisted caller.
+  bool settle_quotes_enabled = 20;
+  // Callers trusted to verify the taker and maker terms before settlement.
+  repeated string settle_quotes_callers = 21
+      [ (cosmos_proto.scalar) = "cosmos.AddressString" ];
+}

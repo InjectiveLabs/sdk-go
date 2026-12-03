@@ -17,6 +17,8 @@ enum OrderType {
   SELL_PO = 8 [ (gogoproto.enumvalue_customname) = "SELL_PO" ];
   BUY_ATOMIC = 9 [ (gogoproto.enumvalue_customname) = "BUY_ATOMIC" ];
   SELL_ATOMIC = 10 [ (gogoproto.enumvalue_customname) = "SELL_ATOMIC" ];
+  BUY_QUOTE = 11 [ (gogoproto.enumvalue_customname) = "BUY_QUOTE" ];
+  SELL_QUOTE = 12 [ (gogoproto.enumvalue_customname) = "SELL_QUOTE" ];
 }
 
 enum OrderMask {

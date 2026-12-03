@@ -2,6 +2,7 @@ package types
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math/big"
 	"slices"
@@ -255,6 +256,30 @@ var (
 	FeeTierCleanupCursorKey        = []byte{0xbe} // last tier-cache key visited by bounded cleanup
 	FeeVolumeMigrationCursorKey    = []byte{0xbf} // block height | generation | bucket | last account (empty wraps)
 	FeeVolumeGenerationKey         = []byte{0xc0} // uint64; zero reads the pre-upgrade bucket namespace
+
+	DerivativeOrderMarginRefundsMigratedKey = []byte{0xc3} // completed legacy isolated-order hold rebase
+
+	// OutflowGuardBlockedKey -> []byte{1} while the outflow guard's manual block
+	// (MsgSetOutflowGuardBlocked) is set; absent otherwise.
+	OutflowGuardBlockedKey = []byte{0xc4}
+
+	QuoteBookPrefix                       = []byte{0xc3} // market | side | price | sequence | quote hash
+	QuotesBySubaccountPrefix              = []byte{0xc4} // subaccount | market | quote hash
+	QuoteArrivalSequencePrefix            = []byte{0xc5} // market -> last allocated arrival sequence (uint64 BE)
+	QuoteSubaccountMarketCountPrefix      = []byte{0xc6} // subaccount | market -> occupied quote slots across both sides (uint64 BE)
+	QuoteExpiryPrefix                     = []byte{0xc7} // expiration height (uint64 BE) | market | quote hash | subaccount -> empty
+	QuoteReplacementsBySourcePrefix       = []byte{0xc8} // subaccount | market | source hash -> sequence (uint64 BE) | pending RestingQuote
+	QuoteReplacementSourcesPrefix         = []byte{0xc9} // subaccount | market | pending hash -> source hash
+	QuoteReplacementActivationPrefix      = []byte{0xca} // activation height (uint64 BE) | subaccount | market | source hash -> empty
+	QuoteReplacementActivationCountPrefix = []byte{0xcb} // activation height (uint64 BE) -> scheduled replacements (uint32 BE)
+	QuoteParamsKey                        = []byte{0xcc} // persisted native RFQ parameters
+	QuoteEpochPrefix                      = []byte{0xcd} // subaccount -> current quote epoch (uint64 BE)
+	QuoteMakerEpochPrefix                 = []byte{0xce} // maker address -> allowlist removal epoch (uint64 BE)
+	QuoteInvalidationSequencePrefix       = []byte{0xcf} // market [| subaccount] -> invalid through arrival sequence (uint64 BE)
+	QuoteInvalidationPrunePrefix          = []byte{0xd0} // market [| subaccount] -> next cleanup cursor
+	QuoteMakerCountPrefix                 = []byte{0xd2} // maker address -> occupied RFQ slots across all markets (uint64 BE)
+	TransientQuoteMakerUpdatePrefix       = []byte{0xd1} // maker address -> successful update this block
+	QuoteEpochPrunePrefix                 = []byte{0xd3} // subaccount (32 bytes) or maker address (20 bytes) -> next cleanup cursor
 
 	// ObjectOutflowGuardStateKey holds the outflow guard's per-block prices and headroom in the
 	// object store (block-scoped).
@@ -835,6 +860,79 @@ func GetDerivativeOrderbookLevelsKey(marketID common.Hash, isBuy bool) []byte {
 }
 func GetDerivativeOrderbookLevelsForPriceKey(marketID common.Hash, isBuy bool, price math.LegacyDec) []byte {
 	return append(GetDerivativeOrderbookLevelsKey(marketID, isBuy), GetPaddedPrice(price)...)
+}
+
+const (
+	quoteBookPriceBytesLen = 40
+	quoteBookLocatorLen    = 1 + quoteBookPriceBytesLen + Uint64BytesLen
+	quoteBookKeyLen        = 2*common.HashLength + quoteBookLocatorLen
+)
+
+// GetQuoteBookKey returns the key relative to QuoteBookPrefix. Within a market side,
+// keys sort by best price first, then ascending sequence and quote hash.
+func GetQuoteBookKey(marketID common.Hash, isBuy bool, price math.LegacyDec, sequence uint64, quoteHash common.Hash) ([]byte, error) {
+	if price.IsNil() || !price.IsPositive() {
+		return nil, ErrInvalidPrice
+	}
+
+	priceBytes := UnsignedDecToUnsignedDecBytes(price)
+	if len(priceBytes) > quoteBookPriceBytesLen {
+		return nil, ErrInvalidPrice
+	}
+	priceBytes = common.LeftPadBytes(priceBytes, quoteBookPriceBytesLen)
+	if isBuy {
+		for i := range priceBytes {
+			priceBytes[i] = ^priceBytes[i]
+		}
+	}
+
+	return slices.Concat(MarketDirectionPrefix(marketID, isBuy), priceBytes, sdk.Uint64ToBigEndian(sequence), quoteHash.Bytes()), nil
+}
+
+// ReadQuoteBookSequence reads the arrival sequence from a full book key or its market-side iterator suffix.
+func ReadQuoteBookSequence(key []byte) (uint64, error) {
+	if len(key) != quoteBookKeyLen && len(key) != quoteBookKeyLen-common.HashLength-1 {
+		return 0, ErrInvalidState.Wrapf("invalid RFQ book key length %d", len(key))
+	}
+	end := len(key) - common.HashLength
+	return binary.BigEndian.Uint64(key[end-Uint64BytesLen : end]), nil
+}
+
+// GetQuotesBySubaccountKey returns the quote index key relative to QuotesBySubaccountPrefix.
+func GetQuotesBySubaccountKey(subaccountID, marketID, quoteHash common.Hash) []byte {
+	return slices.Concat(subaccountID[:], marketID[:], quoteHash[:])
+}
+
+// GetQuoteExpiryKey returns the key relative to QuoteExpiryPrefix for a positive expiration height.
+func GetQuoteExpiryKey(expirationHeight uint64, marketID, quoteHash, subaccountID common.Hash) []byte {
+	return slices.Concat(sdk.Uint64ToBigEndian(expirationHeight), marketID[:], quoteHash[:], subaccountID[:])
+}
+
+// GetQuoteReplacementActivationKey returns the key relative to QuoteReplacementActivationPrefix.
+// sourceKey is the key of the original quote relative to QuotesBySubaccountPrefix.
+func GetQuoteReplacementActivationKey(activationHeight uint64, sourceKey []byte) []byte {
+	return slices.Concat(sdk.Uint64ToBigEndian(activationHeight), sourceKey)
+}
+
+// GetQuoteBookLocator copies the side, sortable price, and sequence from a key relative to QuoteBookPrefix.
+func GetQuoteBookLocator(bookKey []byte) ([]byte, error) {
+	if len(bookKey) != quoteBookKeyLen {
+		return nil, fmt.Errorf("invalid quote book key length %d, expected %d", len(bookKey), quoteBookKeyLen)
+	}
+
+	return slices.Clone(bookKey[common.HashLength : common.HashLength+quoteBookLocatorLen]), nil
+}
+
+// GetQuoteBookKeyFromLocator reconstructs a key relative to QuoteBookPrefix using the index key's market and quote hash.
+func GetQuoteBookKeyFromLocator(marketID, quoteHash common.Hash, locator []byte) ([]byte, error) {
+	if len(locator) != quoteBookLocatorLen {
+		return nil, fmt.Errorf("invalid quote book locator length %d, expected %d", len(locator), quoteBookLocatorLen)
+	}
+	if locator[0] != FalseByte && locator[0] != TrueByte {
+		return nil, fmt.Errorf("invalid quote book locator side %d", locator[0])
+	}
+
+	return slices.Concat(marketID[:], locator, quoteHash[:]), nil
 }
 
 func GetDerivativeReducingLimitOrdersKey(marketID common.Hash, isBuy bool) []byte {

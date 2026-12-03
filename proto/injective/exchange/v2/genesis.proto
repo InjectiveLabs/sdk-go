@@ -6,6 +6,7 @@ import "gogoproto/gogo.proto";
 import "injective/exchange/v2/exchange.proto";
 import "injective/exchange/v2/market.proto";
 import "injective/exchange/v2/orderbook.proto";
+import "injective/exchange/v2/quote.proto";
 import "injective/exchange/v2/tx.proto";
 
 option go_package = "github.com/InjectiveLabs/injective-core/injective-chain/modules/exchange/types/v2";
@@ -152,6 +153,61 @@ message GenesisState {
   // Signed market ledgers, including temporary gaps backed by consolidated
   // insurance reservations. Positions alone cannot reconstruct these balances.
   repeated MarketBalanceRecord market_balances = 40;
+
+  // True when isolated derivative order holds use monotone margin refunds.
+  // Legacy exports omit this field and require a one-time reservation rebase.
+  bool derivative_order_margin_refunds_migrated = 41;
+
+  // True when an exchange admin or governance has set the outflow guard's
+  // manual block (MsgSetOutflowGuardBlocked).
+  bool outflow_guard_blocked = 42;
+
+  // Last assigned resting quote sequence per market, even for empty RFQ books.
+  repeated OrderbookSequence rfq_quote_arrival_sequences = 43;
+
+  RFQGenesisState rfq = 44;
+}
+
+// RFQGenesisState is the stored state of the native resting quote book.
+// Owner, expiry, activation and slot indexes are reconstructed at genesis.
+message RFQGenesisState {
+  QuoteParams params = 1;
+  repeated RFQGenesisQuote quotes = 2;
+  repeated RFQGenesisPendingQuote pending_quotes = 3;
+  repeated RFQGenesisSubaccountEpoch subaccount_epochs = 4;
+  repeated RFQGenesisMakerEpoch maker_epochs = 5;
+  repeated RFQGenesisCutoff cutoffs = 6;
+}
+
+message RFQGenesisQuote {
+  string market_id = 1;
+  uint64 arrival_sequence = 2;
+  RestingQuote quote = 3;
+}
+
+message RFQGenesisPendingQuote {
+  RFQGenesisQuote entry = 1;
+  // Pending replacements that predate the activation index have no reservation.
+  bool activation_reserved = 2;
+}
+
+message RFQGenesisSubaccountEpoch {
+  string subaccount_id = 1;
+  uint64 epoch = 2;
+}
+
+message RFQGenesisMakerEpoch {
+  string maker = 1;
+  uint64 epoch = 2;
+}
+
+message RFQGenesisCutoff {
+  string market_id = 1;
+  // Empty selects the whole market.
+  string subaccount_id = 2;
+  uint64 arrival_sequence = 3;
+  bool prune_pending = 4;
+  bytes prune_cursor = 5;
 }
 
 message MarketBalanceRecord {

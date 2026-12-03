@@ -39,8 +39,15 @@ func RegisterLegacyAminoCodec(cdc *codec.LegacyAmino) {
 	// Register oneof interfaces
 	cdc.RegisterInterface((*isOpenNotionalCap_Cap)(nil), nil)
 	cdc.RegisterInterface((*isFullDerivativeMarket_Info)(nil), nil)
+	cdc.RegisterInterface((*isQuoteReplace_OrderTypeUpdate)(nil), nil)
 
 	cdc.RegisterConcrete(&MsgDeposit{}, "exchange/v2/MsgDeposit", nil)
+	cdc.RegisterConcrete(&MsgUpdateQuotes{}, "exchange/v2/MsgUpdateQuotes", nil)
+	cdc.RegisterConcrete(&MsgTakeQuotes{}, "exchange/v2/MsgTakeQuotes", nil)
+	cdc.RegisterConcrete(&MsgSettleQuotes{}, "exchange/v2/MsgSettleQuotes", nil)
+	cdc.RegisterConcrete(&MsgRequestQuotes{}, "exchange/v2/MsgRequestQuotes", nil)
+	cdc.RegisterConcrete(&MsgRespondQuote{}, "exchange/v2/MsgRespondQuote", nil)
+	cdc.RegisterConcrete(&MsgUpdateQuoteParams{}, "exchange/v2/MsgUpdateQuoteParams", nil)
 	cdc.RegisterConcrete(&MsgWithdraw{}, "exchange/v2/MsgWithdraw", nil)
 	cdc.RegisterConcrete(&MsgUpdateSubaccountRiskProfile{}, "exchange/v2/MsgUpdateSubaccountRiskProfile", nil)
 	cdc.RegisterConcrete(&MsgUpdateSubaccountMarketRiskMode{}, "exchange/v2/MsgUpdateSubaccountMarketRiskMode", nil)
@@ -83,6 +90,7 @@ func RegisterLegacyAminoCodec(cdc *codec.LegacyAmino) {
 	cdc.RegisterConcrete(&MsgActivateStakeGrant{}, "exchange/v2/MsgActivateStakeGrant", nil)
 	cdc.RegisterConcrete(&MsgCancelPostOnlyMode{}, "exchange/v2/MsgCancelPostOnlyMode", nil)
 	cdc.RegisterConcrete(&MsgActivatePostOnlyMode{}, "exchange/v2/MsgActivatePostOnlyMode", nil)
+	cdc.RegisterConcrete(&MsgSetOutflowGuardBlocked{}, "exchange/v2/MsgSetOutflowGuardBlocked", nil)
 	cdc.RegisterConcrete(&MsgBatchExchangeModification{}, "exchange/v2/MsgBatchExchangeModification", nil)
 	cdc.RegisterConcrete(&MsgSpotMarketLaunch{}, "exchange/v2/MsgSpotMarketLaunch", nil)
 	cdc.RegisterConcrete(&MsgPerpetualMarketLaunch{}, "exchange/v2/MsgPerpetualMarketLaunch", nil)
@@ -152,6 +160,8 @@ func RegisterLegacyAminoCodec(cdc *codec.LegacyAmino) {
 	// Register oneof implementations for FullDerivativeMarket
 	cdc.RegisterConcrete(&FullDerivativeMarket_PerpetualInfo{}, "exchange/v2/FullDerivativeMarketPerpetualInfo", nil)
 	cdc.RegisterConcrete(&FullDerivativeMarket_FuturesInfo{}, "exchange/v2/FullDerivativeMarketFuturesInfo", nil)
+
+	cdc.RegisterConcrete(&QuoteReplace_OrderType{}, "exchange/v2/QuoteReplaceOrderType", nil)
 }
 
 func RegisterInterfaces(registry types.InterfaceRegistry) {
@@ -160,6 +170,12 @@ func RegisterInterfaces(registry types.InterfaceRegistry) {
 		&MsgBinaryOptionsMarketLaunch{},
 		&MsgBinaryOptionsMarketParamUpdate{},
 		&MsgDeposit{},
+		&MsgUpdateQuotes{},
+		&MsgTakeQuotes{},
+		&MsgSettleQuotes{},
+		&MsgRequestQuotes{},
+		&MsgRespondQuote{},
+		&MsgUpdateQuoteParams{},
 		&MsgWithdraw{},
 		&MsgUpdateSubaccountRiskProfile{},
 		&MsgUpdateSubaccountMarketRiskMode{},
@@ -206,6 +222,7 @@ func RegisterInterfaces(registry types.InterfaceRegistry) {
 		&MsgActivateStakeGrant{},
 		&MsgCancelPostOnlyMode{},
 		&MsgActivatePostOnlyMode{},
+		&MsgSetOutflowGuardBlocked{},
 		&MsgReclaimLockedFunds{},
 		&MsgSetDelegationTransferReceivers{},
 	)
