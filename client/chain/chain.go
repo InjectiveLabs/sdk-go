@@ -2789,7 +2789,7 @@ func (c *chainClient) BroadcastMsg(broadcastMode txtypes.BroadcastMode, msgs ...
 	}
 	req, res, err := c.broadcastWithNextSequence(broadcast)
 	if c.opts.ShouldFixSequenceMismatch && isSequenceMismatch(res, err) {
-		c.resyncSequence(res)
+		c.resyncSequence(res, err)
 		c.logger.Debugln("retrying broadcastTx with nonce", c.accSeq)
 		req, res, err = c.broadcastWithNextSequence(broadcast)
 	}
@@ -2820,10 +2820,10 @@ func (c *chainClient) broadcastWithNextSequence(
 }
 
 // resyncSequence sets the local account sequence after a sequence mismatch: to the
-// value the node asked for when its response says so, otherwise to the committed
+// value the node asked for when its response or error says so, otherwise to the committed
 // value from an account query. Callers must hold syncMux.
-func (c *chainClient) resyncSequence(res *txtypes.BroadcastTxResponse) {
-	if seq, ok := expectedSequence(res); ok {
+func (c *chainClient) resyncSequence(res *txtypes.BroadcastTxResponse, err error) {
+	if seq, ok := expectedSequence(res, err); ok {
 		c.accSeq = seq
 		return
 	}
@@ -3029,7 +3029,7 @@ func (c *chainClient) BroadcastMsgWithContext(ctx context.Context, broadcastMode
 	}
 	req, res, err := c.broadcastWithNextSequence(broadcast)
 	if c.opts.ShouldFixSequenceMismatch && isSequenceMismatch(res, err) {
-		c.resyncSequence(res)
+		c.resyncSequence(res, err)
 		c.logger.Debugln("retrying broadcastTx with nonce", c.accSeq)
 		req, res, err = c.broadcastWithNextSequence(broadcast)
 	}

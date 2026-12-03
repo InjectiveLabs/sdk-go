@@ -16,12 +16,18 @@ import (
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/InjectiveLabs/sdk-go/client/common"
 )
 
 // fakeTxService checks the account sequence of every broadcast tx the way the
 // ante handler does in CheckTx, and records the sequences it receives.
+//
+// The account query (MockAccountRetriever) keeps returning the starting sequence,
+// as if no block had been committed yet: chainSeq is the mempool-aware sequence
+// CheckTx expects, the account query is the committed one.
 type fakeTxService struct {
 	txtypes.ServiceClient
 
@@ -30,6 +36,7 @@ type fakeTxService struct {
 	chainSeq uint64   // the sequence CheckTx expects next
 	codes    []uint32 // codes to return for the next well-sequenced txs; 0 accepts the tx
 	noLog    bool     // leave the "expected N" part out of code 32 logs
+	asError  bool     // report CheckTx rejections as errors, as Injective nodes do, instead of response codes
 	simErr   error    // error to return from Simulate
 	seen     []uint64 // sequences of all broadcast txs, in order
 }
@@ -61,18 +68,29 @@ func (f *fakeTxService) BroadcastTx(_ context.Context, in *txtypes.BroadcastTxRe
 		if !f.noLog {
 			rawLog = fmt.Sprintf("account sequence mismatch, expected %d, got %d: incorrect account sequence", f.chainSeq, seq)
 		}
-		return response(sdkerrors.ErrWrongSequence.ABCICode(), rawLog), nil
+		return f.reject(in.TxBytes, sdkerrors.ErrWrongSequence.ABCICode(), rawLog)
 	}
 	if len(f.codes) > 0 {
 		code := f.codes[0]
 		f.codes = f.codes[1:]
 		if code != 0 {
 			// CheckTx failed, so the tx never reached the mempool and the sequence is still free.
-			return response(code, "rejected by CheckTx"), nil
+			return f.reject(in.TxBytes, code, "rejected by CheckTx")
 		}
 	}
 	f.chainSeq++
 	return response(0, ""), nil
+}
+
+// reject reports a CheckTx rejection, either as a response code or, like
+// Injective's CometBFT broadcast_tx_sync, as an error.
+func (f *fakeTxService) reject(txBytes []byte, code uint32, rawLog string) (*txtypes.BroadcastTxResponse, error) {
+	if f.asError {
+		return nil, status.Error(codes.Unknown, fmt.Sprintf(
+			"broadcast error on transaction validation: tx %X is invalid: code=%d, data=, log='%s', codespace='%s'",
+			txBytes[:8], code, rawLog, sdkerrors.RootCodespace))
+	}
+	return response(code, rawLog), nil
 }
 
 func response(code uint32, rawLog string) *txtypes.BroadcastTxResponse {
@@ -139,10 +157,26 @@ func bankSend(clientCtx sdkclient.Context) sdk.Msg {
 
 type broadcastFunc func(mode txtypes.BroadcastMode) (*txtypes.BroadcastTxResponse, error)
 
-// Every BroadcastMsg variant must behave the same way, so each test runs against all of them.
+// Every BroadcastMsg variant must behave the same way against both kinds of node,
+// so each test runs against all combinations.
 type variantSetup func(t *testing.T) (broadcastFunc, *fakeTxService, func() uint64)
 
 func broadcastVariants(simulate bool, chainSeq, localSeq uint64) map[string]variantSetup {
+	out := map[string]variantSetup{}
+	for name, setup := range clientVariants(simulate, chainSeq, localSeq) {
+		for node, asError := range map[string]bool{"codes": false, "errors": true} {
+			setup, asError := setup, asError
+			out[node+"/"+name] = func(t *testing.T) (broadcastFunc, *fakeTxService, func() uint64) {
+				broadcast, fake, accSeq := setup(t)
+				fake.asError = asError
+				return broadcast, fake, accSeq
+			}
+		}
+	}
+	return out
+}
+
+func clientVariants(simulate bool, chainSeq, localSeq uint64) map[string]variantSetup {
 	return map[string]variantSetup{
 		"v2/BroadcastMsg": func(t *testing.T) (broadcastFunc, *fakeTxService, func() uint64) {
 			c, fake := newSequenceTestClientV2(t, simulate, chainSeq, localSeq)
@@ -170,19 +204,29 @@ func broadcastVariants(simulate bool, chainSeq, localSeq uint64) map[string]vari
 
 const syncMode = txtypes.BroadcastMode_BROADCAST_MODE_SYNC
 
-func mustCode(t *testing.T, res *txtypes.BroadcastTxResponse, err error, want uint32) {
+func mustAccept(t *testing.T, res *txtypes.BroadcastTxResponse, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if res.TxResponse.Code != want {
-		t.Fatalf("code = %d (%s), want %d", res.TxResponse.Code, res.TxResponse.RawLog, want)
+	if res.TxResponse.Code != 0 {
+		t.Fatalf("code = %d (%s), want 0", res.TxResponse.Code, res.TxResponse.RawLog)
+	}
+}
+
+// mustReject checks for a CheckTx rejection with the given code, reported either way.
+func mustReject(t *testing.T, res *txtypes.BroadcastTxResponse, err error, want uint32) {
+	t.Helper()
+	r, ok := checkTxOutcome(res, err)
+	if !ok || r.code != want {
+		t.Fatalf("want CheckTx rejection with code %d, got res=%v err=%v", want, res, err)
 	}
 }
 
 // A tx rejected by CheckTx does not use up its sequence, so the next tx must reuse it.
-// Before the fix the local sequence moved on anyway and, without simulation, every
-// later tx failed with code 32 until the client was restarted.
+// Before the fix the local sequence moved on anyway. Against a node that reports the
+// rejection as a response code, every later tx then failed with code 32 until the
+// client was restarted.
 func TestBroadcastMsg_CheckTxRejectionDoesNotSkipSequence(t *testing.T) {
 	for name, setup := range broadcastVariants(false, 5, 5) {
 		t.Run(name, func(t *testing.T) {
@@ -190,11 +234,11 @@ func TestBroadcastMsg_CheckTxRejectionDoesNotSkipSequence(t *testing.T) {
 			fake.codes = []uint32{sdkerrors.ErrInsufficientFunds.ABCICode()}
 
 			res, err := broadcast(syncMode)
-			mustCode(t, res, err, sdkerrors.ErrInsufficientFunds.ABCICode())
+			mustReject(t, res, err, sdkerrors.ErrInsufficientFunds.ABCICode())
 
 			for i := 0; i < 3; i++ {
 				res, err = broadcast(syncMode)
-				mustCode(t, res, err, 0)
+				mustAccept(t, res, err)
 			}
 			if want := []uint64{5, 5, 6, 7}; !reflect.DeepEqual(fake.seen, want) {
 				t.Fatalf("sequences sent = %v, want %v", fake.seen, want)
@@ -203,15 +247,15 @@ func TestBroadcastMsg_CheckTxRejectionDoesNotSkipSequence(t *testing.T) {
 	}
 }
 
-// Without simulation a wrong sequence comes back as a code 32 response, not an
-// error. The client must resync to the sequence the node asked for and retry once.
+// Without simulation a wrong sequence comes back from CheckTx, as a code 32 response
+// or as an error. The client must resync to the sequence the node asked for and retry once.
 func TestBroadcastMsg_RecoversFromSequenceMismatchResponse(t *testing.T) {
 	for name, setup := range broadcastVariants(false, 5, 9) {
 		t.Run(name, func(t *testing.T) {
 			broadcast, fake, accSeq := setup(t)
 
 			res, err := broadcast(syncMode)
-			mustCode(t, res, err, 0)
+			mustAccept(t, res, err)
 
 			if want := []uint64{9, 5}; !reflect.DeepEqual(fake.seen, want) {
 				t.Fatalf("sequences sent = %v, want %v", fake.seen, want)
@@ -232,7 +276,7 @@ func TestBroadcastMsg_SequenceMismatchWithoutLogUsesAccountQuery(t *testing.T) {
 			fake.noLog = true
 
 			res, err := broadcast(syncMode)
-			mustCode(t, res, err, 0)
+			mustAccept(t, res, err)
 
 			if want := []uint64{9, 5}; !reflect.DeepEqual(fake.seen, want) {
 				t.Fatalf("sequences sent = %v, want %v", fake.seen, want)
@@ -257,7 +301,7 @@ func TestBroadcastMsg_BuildFailureDoesNotSkipSequence(t *testing.T) {
 
 			fake.simErr = nil
 			res, err := broadcast(syncMode)
-			mustCode(t, res, err, 0)
+			mustAccept(t, res, err)
 			if want := []uint64{5}; !reflect.DeepEqual(fake.seen, want) {
 				t.Fatalf("sequences sent = %v, want %v", fake.seen, want)
 			}
@@ -273,9 +317,37 @@ func TestBroadcastMsg_TxAlreadyInMempoolKeepsSequence(t *testing.T) {
 			fake.codes = []uint32{sdkerrors.ErrTxInMempoolCache.ABCICode()}
 
 			res, err := broadcast(syncMode)
-			mustCode(t, res, err, sdkerrors.ErrTxInMempoolCache.ABCICode())
+			mustReject(t, res, err, sdkerrors.ErrTxInMempoolCache.ABCICode())
 			if got := accSeq(); got != 6 {
 				t.Fatalf("local sequence = %d, want 6", got)
+			}
+		})
+	}
+}
+
+// A market maker sends its next tx as soon as CheckTx accepts the previous one, so
+// several of its txs wait in the mempool and the committed sequence lags behind.
+// After a rejection, the next txs must continue right after the ones in the mempool.
+// Before the fix the client skipped a sequence, then resynced to the committed
+// sequence from the account query and kept colliding with its own pending txs.
+func TestBroadcastMsg_RejectionWithPendingTxsDoesNotCascade(t *testing.T) {
+	for name, setup := range broadcastVariants(false, 5, 5) {
+		t.Run(name, func(t *testing.T) {
+			broadcast, fake, _ := setup(t)
+			fake.codes = []uint32{0, 0, 0, sdkerrors.ErrInsufficientFee.ABCICode()}
+
+			for i := 0; i < 3; i++ {
+				res, err := broadcast(syncMode)
+				mustAccept(t, res, err)
+			}
+			res, err := broadcast(syncMode)
+			mustReject(t, res, err, sdkerrors.ErrInsufficientFee.ABCICode())
+			for i := 0; i < 3; i++ {
+				res, err = broadcast(syncMode)
+				mustAccept(t, res, err)
+			}
+			if want := []uint64{5, 6, 7, 8, 8, 9, 10}; !reflect.DeepEqual(fake.seen, want) {
+				t.Fatalf("sequences sent = %v, want %v", fake.seen, want)
 			}
 		})
 	}
@@ -285,6 +357,10 @@ func TestSequenceConsumed(t *testing.T) {
 	syncReq := &txtypes.BroadcastTxRequest{Mode: txtypes.BroadcastMode_BROADCAST_MODE_SYNC}
 	asyncReq := &txtypes.BroadcastTxRequest{Mode: txtypes.BroadcastMode_BROADCAST_MODE_ASYNC}
 	transportErr := errors.New("connection reset")
+	rejectedErr := func(code uint32) error {
+		return status.Error(codes.Unknown, fmt.Sprintf(
+			"broadcast error on transaction validation: tx ABCD is invalid: code=%d, data=, log='x: y', codespace='sdk'", code))
+	}
 
 	tests := []struct {
 		name string
@@ -299,6 +375,9 @@ func TestSequenceConsumed(t *testing.T) {
 		{"sync wrong sequence", syncReq, response(sdkerrors.ErrWrongSequence.ABCICode(), ""), nil, false},
 		{"sync already in mempool", syncReq, response(sdkerrors.ErrTxInMempoolCache.ABCICode(), ""), nil, true},
 		{"sync transport error", syncReq, nil, transportErr, true},
+		{"sync rejection reported as error", syncReq, nil, rejectedErr(sdkerrors.ErrInsufficientFee.ABCICode()), false},
+		{"sync wrong sequence reported as error", syncReq, nil, rejectedErr(sdkerrors.ErrWrongSequence.ABCICode()), false},
+		{"sync already in mempool reported as error", syncReq, nil, rejectedErr(sdkerrors.ErrTxInMempoolCache.ABCICode()), true},
 		{"async", asyncReq, response(0, ""), nil, true},
 	}
 	for _, tt := range tests {
@@ -311,14 +390,19 @@ func TestSequenceConsumed(t *testing.T) {
 }
 
 func TestExpectedSequence(t *testing.T) {
-	seq, ok := expectedSequence(response(32, "account sequence mismatch, expected 42, got 40: incorrect account sequence"))
+	seq, ok := expectedSequence(response(32, "account sequence mismatch, expected 42, got 40: incorrect account sequence"), nil)
 	if !ok || seq != 42 {
-		t.Fatalf("expectedSequence = %d, %v; want 42, true", seq, ok)
+		t.Fatalf("expectedSequence from response = %d, %v; want 42, true", seq, ok)
 	}
-	if _, ok := expectedSequence(response(32, "incorrect account sequence")); ok {
+	seq, ok = expectedSequence(nil, errors.New("broadcast error on transaction validation: tx AB is invalid: code=32, data=, "+
+		"log='account sequence mismatch, expected 200, got 198: incorrect account sequence', codespace='sdk'"))
+	if !ok || seq != 200 {
+		t.Fatalf("expectedSequence from error = %d, %v; want 200, true", seq, ok)
+	}
+	if _, ok := expectedSequence(response(32, "incorrect account sequence"), nil); ok {
 		t.Fatal("expectedSequence parsed a log without a sequence")
 	}
-	if _, ok := expectedSequence(nil); ok {
+	if _, ok := expectedSequence(nil, nil); ok {
 		t.Fatal("expectedSequence parsed a nil response")
 	}
 }
