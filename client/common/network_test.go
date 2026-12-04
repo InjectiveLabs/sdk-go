@@ -2,6 +2,7 @@ package common
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -110,6 +111,37 @@ func TestBareMetalLoadBalancedCookieAssistant(t *testing.T) {
 		}
 	} else {
 		t.Fatalf("The cookie was not parsed")
+	}
+}
+
+// One assistant is shared by every call made through a Network, so it must be
+// safe to use from many goroutines at once. Run with -race.
+func TestBareMetalLoadBalancedCookieAssistantConcurrentUse(t *testing.T) {
+	assistant := &BareMetalLoadBalancedCookieAssistant{}
+	provider := NewMetadataProvider(func() metadata.MD {
+		return metadata.Pairs("set-cookie", "lb=initial; Path=/")
+	})
+	response := metadata.Pairs("set-cookie", "lb=rotated; Path=/")
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				if _, err := assistant.Metadata(provider); err != nil {
+					t.Error(err)
+					return
+				}
+				_ = assistant.RealMetadata()
+				assistant.ProcessResponseMetadata(response)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := assistant.RealMetadata().Get("cookie"); len(got) != 1 || got[0] != "lb=rotated; Path=/" {
+		t.Fatalf("unexpected cookie after concurrent use: %v", got)
 	}
 }
 

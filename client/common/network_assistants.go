@@ -3,6 +3,7 @@ package common
 import (
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/metadata"
@@ -110,7 +111,10 @@ func MainnetKubernetesCookieAssistant() ExpiringCookieAssistant {
 	return assistant
 }
 
+// BareMetalLoadBalancedCookieAssistant is shared by every call made through a
+// Network, so it guards the cookie for use from many goroutines.
 type BareMetalLoadBalancedCookieAssistant struct {
+	mu     sync.RWMutex
 	cookie string
 }
 
@@ -127,6 +131,9 @@ func (assistant *BareMetalLoadBalancedCookieAssistant) initializeCookie(provider
 }
 
 func (assistant *BareMetalLoadBalancedCookieAssistant) Metadata(provider MetadataProvider) (string, error) {
+	assistant.mu.Lock()
+	defer assistant.mu.Unlock()
+
 	if assistant.cookie == "" {
 		err := assistant.initializeCookie(provider)
 		if err != nil {
@@ -138,9 +145,13 @@ func (assistant *BareMetalLoadBalancedCookieAssistant) Metadata(provider Metadat
 }
 
 func (assistant *BareMetalLoadBalancedCookieAssistant) RealMetadata() metadata.MD {
+	assistant.mu.RLock()
+	cookie := assistant.cookie
+	assistant.mu.RUnlock()
+
 	newMetadata := metadata.Pairs()
-	if assistant.cookie != "" {
-		newMetadata.Append("cookie", assistant.cookie)
+	if cookie != "" {
+		newMetadata.Append("cookie", cookie)
 	}
 	return newMetadata
 }
@@ -148,7 +159,9 @@ func (assistant *BareMetalLoadBalancedCookieAssistant) RealMetadata() metadata.M
 func (assistant *BareMetalLoadBalancedCookieAssistant) ProcessResponseMetadata(header metadata.MD) {
 	cookieInfo := header.Get("set-cookie")
 	if len(cookieInfo) > 0 {
+		assistant.mu.Lock()
 		assistant.cookie = cookieInfo[0]
+		assistant.mu.Unlock()
 	}
 }
 
